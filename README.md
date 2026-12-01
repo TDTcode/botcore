@@ -187,11 +187,11 @@ Dependencies are locked in `uv.lock`. From this directory:
 uv sync                      # install the locked dependencies, including the dev tools
 uv run pytest                # tests
 uv run ruff check .          # lint (rules, 120-character lines)
-uv run ruff format .         # format (double quotes); CI runs `ruff format --check .`
+uv run ruff format .         # optional: reformat; not enforced, CI only runs `ruff check`
 ```
 
-All of this is configured in `pyproject.toml`. CI (`.github/workflows/ci.yml`) runs the lint and
-format checks, and the tests on Python 3.11-3.13.
+All of this is configured in `pyproject.toml`. CI (`.github/workflows/ci.yml`) runs the lint
+check, and the tests on Python 3.11-3.13. Formatting is not enforced.
 
 **One Ruff to rule them all, One Ruff to find them, One Ruff to bring them all and in the darkness lint them:
 botcore, wit_bot and TDTbot.** [`ruff-shared.toml`](ruff-shared.toml) holds the rules, line length, format style and
