@@ -193,6 +193,15 @@ uv run ruff format .         # format (double quotes); CI runs `ruff format --ch
 All of this is configured in `pyproject.toml`. CI (`.github/workflows/ci.yml`) runs the lint and
 format checks, and the tests on Python 3.11-3.13.
 
+**One Ruff to rule them all, One Ruff to find them, One Ruff to bring them all and in the darkness lint them:
+botcore, wit_bot and TDTbot.** [`ruff-shared.toml`](ruff-shared.toml) holds the rules, line length, format style and
+minimum Ruff version; botcore's `pyproject.toml` extends it, and each bot's `.ruff.toml`
+does `extend = "botcore/ruff-shared.toml"` (botcore is a submodule at `<bot>/botcore/`) and adds only what is specific
+to that repo. Change a shared rule here and bump the pin in the bots. A bot that still has old violations lists them
+in its own `.ruff.toml` as a per-file baseline (`extend-per-file-ignores`, see wit_bot's), so CI enforces the full rule
+set on new code while the old code is paid down file by file. Note that path patterns in the shared file resolve
+relative to *it*, so keep it free of repo-specific paths (a basename pattern such as `__init__.py` is fine).
+
 **`git blame`:** the repo-wide reformat is listed in `.git-blame-ignore-revs`, so GitHub's blame view
 skips it automatically. Git does not carry config over in a clone, so enable it once per clone to get
 the same locally:
