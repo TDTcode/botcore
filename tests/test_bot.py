@@ -565,3 +565,105 @@ class TestAnnouncements:
 
 def test_core_package_constant_is_the_package_the_core_was_imported_as():
     assert bot_module.CORE_PACKAGE == "botcore"
+
+
+class TestSyncCommandTree:
+    """Start-up skips the app-command sync when the commands are what this application was last sent."""
+
+    @staticmethod
+    def synced_bot(make_bot, app_id=1):
+        bot = make_bot()
+        bot.sync_app_commands = True
+        bot._connection.application_id = app_id
+        calls = []
+
+        async def sync(**kwargs):
+            calls.append(kwargs)
+            return list(bot.tree.get_commands())
+
+        bot.tree.sync = sync
+
+        @commands.hybrid_command()
+        async def hello(ctx):
+            """Say hello"""
+
+        bot.add_command(hello)
+        return bot, calls
+
+    async def test_first_start_syncs_and_remembers(self, make_bot):
+        bot, calls = self.synced_bot(make_bot)
+        await bot.setup_hook()
+        assert len(calls) == 1
+        assert (bot.paths.data / bot.sync_state_name).exists()
+
+    async def test_an_unchanged_tree_is_not_synced_again(self, make_bot, caplog):
+        bot, calls = self.synced_bot(make_bot)
+        await bot.setup_hook()
+        with caplog.at_level(logging.INFO):
+            await bot.sync_command_tree()
+        assert len(calls) == 1
+        assert "unchanged" in caplog.text
+
+    async def test_a_changed_tree_is_synced(self, make_bot):
+        bot, calls = self.synced_bot(make_bot)
+        await bot.sync_command_tree()
+
+        @commands.hybrid_command()
+        async def goodbye(ctx):
+            """Say goodbye"""
+
+        bot.add_command(goodbye)
+        await bot.sync_command_tree()
+        assert len(calls) == 2
+
+    async def test_a_changed_description_is_synced(self, make_bot):
+        bot, calls = self.synced_bot(make_bot)
+        await bot.sync_command_tree()
+        bot.get_command("hello").app_command.description = "Say hi"
+        await bot.sync_command_tree()
+        assert len(calls) == 2
+
+    async def test_each_application_is_remembered_separately(self, make_bot):
+        bot, calls = self.synced_bot(make_bot, app_id=1)
+        await bot.sync_command_tree()
+        bot._connection.application_id = 2  # same data dir, another token
+        await bot.sync_command_tree()
+        bot._connection.application_id = 1
+        await bot.sync_command_tree()
+        assert len(calls) == 2
+
+    async def test_a_failed_sync_is_not_remembered(self, make_bot, caplog):
+        bot, calls = self.synced_bot(make_bot)
+
+        async def failing(**kwargs):
+            raise discord.HTTPException(types.SimpleNamespace(status=500, reason=""), "boom")
+
+        working, bot.tree.sync = bot.tree.sync, failing
+        with caplog.at_level(logging.ERROR):
+            await bot.setup_hook()  # logged, not raised
+        assert "Error syncing commands" in caplog.text
+        assert not (bot.paths.data / bot.sync_state_name).exists()
+        bot.tree.sync = working
+        await bot.sync_command_tree()
+        assert len(calls) == 1
+
+    async def test_deleting_the_state_file_forces_a_sync(self, make_bot):
+        bot, calls = self.synced_bot(make_bot)
+        await bot.sync_command_tree()
+        (bot.paths.data / bot.sync_state_name).unlink()
+        await bot.sync_command_tree()
+        assert len(calls) == 2
+
+    async def test_an_unreadable_state_file_means_sync(self, make_bot):
+        bot, calls = self.synced_bot(make_bot)
+        (bot.paths.data).mkdir(parents=True, exist_ok=True)
+        (bot.paths.data / bot.sync_state_name).write_text("{not json")
+        await bot.sync_command_tree()
+        assert len(calls) == 1
+
+    async def test_no_application_id_always_syncs(self, make_bot):
+        bot, calls = self.synced_bot(make_bot, app_id=None)
+        await bot.sync_command_tree()
+        await bot.sync_command_tree()
+        assert len(calls) == 2
+        assert not (bot.paths.data / bot.sync_state_name).exists()

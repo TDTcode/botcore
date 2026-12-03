@@ -19,7 +19,8 @@ differs is expressed as overridable hooks / class attributes:
 ``make_intents()``         least-privilege by default (``message_content`` only)
 ``make_activity()``        presence, from ``activity_name`` / ``activity_type``
 ``default_config()``       the bot's ``Config`` (usually ``param.rc``)
-``sync_app_commands``      sync the app-command tree once at start-up
+``sync_app_commands``      sync the app-command tree at start-up, unless it is
+                           what the last sync sent (see ``sync_command_tree``)
 ``emoji_roles_enabled``    handle raw reactions with ``bot.emoji_roles``
 ``core_cogs``              shared cogs to load, after the bot's own (a bot's own
                            cog module of the same name replaces the shared one;
@@ -41,7 +42,9 @@ Differences from the per-bot ``MainBot``:
 
 import asyncio
 import datetime
+import hashlib
 import importlib
+import json
 import logging
 import os
 import pkgutil
@@ -181,10 +184,54 @@ class BotCore(commands.Bot):
         await self.load_cogs()
         if self.sync_app_commands:
             try:
-                synced = await self.tree.sync()
-                logger.info("Synced %d app commands.", len(synced))
+                await self.sync_command_tree()
             except Exception as e:  # noqa: BLE001  (a failed sync must never stop the bot starting)
                 logger.error("Error syncing commands: %s", e)
+
+    #: remembers, per application id, a digest of the app commands last synced
+    sync_state_name = "app_commands_synced.json"
+
+    def _command_digest(self):
+        payload = [command.to_dict(self.tree) for command in self.tree.get_commands()]
+        return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+
+    def _read_sync_state(self):
+        try:
+            state = json.loads((self.paths.data / self.sync_state_name).read_text())
+        except (OSError, ValueError):
+            return {}
+        return state if isinstance(state, dict) else {}
+
+    def _write_sync_state(self, state):
+        path = self.paths.data / self.sync_state_name
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_name(path.name + ".tmp")
+            tmp.write_text(json.dumps(state))
+            tmp.replace(path)
+        except OSError as e:
+            logger.warning("Could not remember the app command sync (%s); the next start-up will sync again.", e)
+
+    async def sync_command_tree(self):
+        """Sync the app-command tree, unless it is what this application was last sent.
+
+        A sync is a request (and a rate limit) every start-up, and the commands only change when the code does.
+        A digest of the commands is kept in ``<data dir>/app_commands_synced.json``, per application id; delete
+        that file to force a sync (e.g. if the commands were removed in the Developer Portal).  The digest is
+        only stored after a successful sync.  Returns the synced commands, or None if the sync was skipped.
+        """
+        app_id = str(self.application_id) if self.application_id else None
+        digest = self._command_digest()
+        state = self._read_sync_state()
+        if app_id is not None and state.get(app_id) == digest:
+            n = len(self.tree.get_commands())
+            logger.info("The %d app commands are unchanged since the last sync; not syncing.", n)
+            return None
+        synced = await self.tree.sync()
+        logger.info("Synced %d app commands.", len(synced))
+        if app_id is not None:
+            self._write_sync_state({**state, app_id: digest})
+        return synced
 
     async def on_ready(self):
         """Do something when the bot is ready and active... like say so."""
