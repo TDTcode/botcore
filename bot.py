@@ -22,6 +22,8 @@ differs is expressed as overridable hooks / class attributes:
 ``sync_app_commands``      sync the app-command tree at start-up, unless it is
                            what the last sync sent (see ``sync_command_tree``)
 ``emoji_roles_enabled``    handle raw reactions with ``bot.emoji_roles``
+``warn_text_commands``     answer a text (prefix) command with a notice naming its
+                           slash equivalent (``text_command_notice`` words it)
 ``core_cogs``              shared cogs to load, after the bot's own (a bot's own
                            cog module of the same name replaces the shared one;
                            list names in ``exclude_cogs`` to skip any cog)
@@ -67,6 +69,24 @@ def _utcnow():
     return datetime.datetime.now(datetime.UTC)
 
 
+def slash_equivalent(command):
+    """The slash command that does what the text ``command`` does (``"/debug print"``), or None.
+
+    A hybrid command knows its slash form (``app_command``), including the group a ``GroupCog`` puts it in.  A hybrid
+    group run bare (``TDT$events``) is its ``fallback`` subcommand (``/events list``); a group without one has no
+    slash form you can run.  A command that is not hybrid (the help command) has none either.
+    """
+    app_command = getattr(command, "app_command", None)
+    if app_command is None or app_command is discord.utils.MISSING:
+        return None
+    name = app_command.qualified_name
+    if isinstance(command, commands.HybridGroup):
+        if not command.fallback:
+            return None
+        name += " " + command.fallback
+    return "/" + name
+
+
 class BotCore(commands.Bot):
     """Base class for the bots.  See the module docstring."""
 
@@ -75,6 +95,10 @@ class BotCore(commands.Bot):
     activity_type = discord.ActivityType.playing
     sync_app_commands = False
     emoji_roles_enabled = False
+    #: reply to a text command with a notice that it is deprecated (see ``warn_text_command``)
+    warn_text_commands = False
+    #: seconds the deprecation notice stays in the channel (None: it stays)
+    text_command_notice_ttl = 60
     call_legacy_async_init = False
     #: shared cogs (modules in ``botcore/cogs``) loaded by default
     core_cogs = ("git_tools", "admin_tools", "debugging", "privacy")
@@ -333,6 +357,35 @@ class BotCore(commands.Bot):
 
     async def on_command_completion(self, ctx):
         logger.debug(f'Command "{ctx.command}" invoked by {ctx.author}.')
+        await self.warn_text_command(ctx)
+
+    def text_command_notice(self, ctx, slash):
+        """The text of the deprecation notice for a text command whose slash form is ``slash`` (override to reword)."""
+        return f"{ctx.author.mention} text commands are deprecated and will be removed. Use `{slash}`."
+
+    async def warn_text_command(self, ctx):
+        """Tell the author of a *text* command (not a slash one) to use the slash command instead.
+
+        Does nothing unless ``warn_text_commands`` is set, or for a command with no slash form.  Only commands that
+        completed are noticed (a failed one already answers with its error).  The notice replies to the command message
+        (or stands alone if that is gone, as after a purge) and is removed after ``text_command_notice_ttl`` seconds.
+        A failure to send it is logged, never raised.
+        """
+        if not self.warn_text_commands or ctx.interaction is not None:
+            return
+        slash = slash_equivalent(ctx.command)
+        if slash is None:
+            return
+        try:
+            await ctx.send(
+                self.text_command_notice(ctx, slash),
+                reference=ctx.message,
+                fail_if_not_exists=False,
+                delete_after=self.text_command_notice_ttl,
+                allowed_mentions=discord.AllowedMentions(replied_user=False, users=[ctx.author]),
+            )
+        except discord.HTTPException:
+            logger.warning('Could not send the text command notice for "%s".', ctx.command, exc_info=True)
 
     async def on_raw_reaction_add(self, payload):
         """Handle emoji reactions (see ``emoji_roles_enabled``)"""

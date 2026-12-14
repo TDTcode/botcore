@@ -474,6 +474,121 @@ class TestReady:
         await bot.on_command_error(ctx, commands.CommandError("nope"))  # must not raise
 
 
+class _GroupCog(commands.GroupCog, group_name="grp"):
+    @commands.hybrid_command()
+    async def inner(self, ctx):
+        """In a group"""
+
+
+class TestTextCommandNotice:
+    """A text command is answered with its slash equivalent; a slash command is left alone."""
+
+    @pytest.fixture
+    async def tbot(self, make_bot):
+        bot = make_bot()
+        bot.warn_text_commands = True
+
+        @commands.hybrid_command(aliases=["hi"])
+        async def hello(ctx):
+            """Say hello"""
+
+        @commands.hybrid_group(fallback="show")
+        async def things(ctx):
+            """A group with a fallback"""
+
+        @things.command()
+        async def add(ctx):
+            """A subcommand"""
+
+        @commands.hybrid_group()
+        async def bare(ctx):
+            """A group without a fallback"""
+
+        @bare.command()
+        async def leaf(ctx):
+            """Its subcommand"""
+
+        @commands.command()
+        async def old(ctx):
+            """Not hybrid"""
+
+        for command in (hello, things, bare, old):
+            bot.add_command(command)
+        await bot.add_cog(_GroupCog())
+        return bot
+
+    def test_slash_equivalent(self, tbot):
+        slash = lambda name: bot_module.slash_equivalent(tbot.get_command(name))  # noqa: E731
+        assert slash("hello") == "/hello"
+        assert slash("hi") == "/hello"  # an alias is the command
+        assert slash("things add") == "/things add"
+        assert slash("things") == "/things show"  # a bare group is its fallback
+        assert slash("bare") is None  # a group with no fallback cannot be run
+        assert slash("bare leaf") == "/bare leaf"
+        assert slash("inner") == "/grp inner"  # a GroupCog groups the slash command only
+        assert slash("old") is None  # not hybrid
+        assert slash("help") is None
+
+    @staticmethod
+    def context(bot, name, interaction=None):
+        sent = []
+
+        async def send(content=None, **kwargs):
+            sent.append((content, kwargs))
+
+        author = types.SimpleNamespace(mention="@them")
+        return types.SimpleNamespace(
+            command=bot.get_command(name), interaction=interaction, author=author, message="msg", send=send, sent=sent
+        )
+
+    async def test_a_text_command_is_answered_with_its_slash_form(self, tbot):
+        ctx = self.context(tbot, "hello")
+        await tbot.warn_text_command(ctx)
+        [(text, kwargs)] = ctx.sent
+        assert "`/hello`" in text and "@them" in text
+        assert kwargs["reference"] == "msg" and kwargs["fail_if_not_exists"] is False
+        assert kwargs["delete_after"] == tbot.text_command_notice_ttl
+        assert kwargs["allowed_mentions"].replied_user is False
+
+    async def test_it_is_called_when_a_command_completes(self, tbot):
+        ctx = self.context(tbot, "hello")
+        await tbot.on_command_completion(ctx)
+        assert len(ctx.sent) == 1
+
+    async def test_it_is_opt_in(self, tbot):
+        tbot.warn_text_commands = False
+        ctx = self.context(tbot, "hello")
+        await tbot.warn_text_command(ctx)
+        assert ctx.sent == []
+
+    async def test_a_slash_command_is_left_alone(self, tbot):
+        ctx = self.context(tbot, "hello", interaction=object())
+        await tbot.warn_text_command(ctx)
+        assert ctx.sent == []
+
+    async def test_a_command_without_a_slash_form_is_left_alone(self, tbot):
+        for name in ("old", "bare", "help"):
+            ctx = self.context(tbot, name)
+            await tbot.warn_text_command(ctx)
+            assert ctx.sent == []
+
+    async def test_the_wording_can_be_overridden(self, tbot):
+        tbot.text_command_notice = lambda ctx, slash: f"use {slash}!"
+        ctx = self.context(tbot, "things")
+        await tbot.warn_text_command(ctx)
+        assert ctx.sent[0][0] == "use /things show!"
+
+    async def test_a_failed_notice_is_logged_not_raised(self, tbot, caplog):
+        ctx = self.context(tbot, "hello")
+
+        async def send(*a, **k):
+            raise discord.HTTPException(types.SimpleNamespace(status=403, reason="x"), "no")
+
+        ctx.send = send
+        await tbot.warn_text_command(ctx)  # must not raise
+        assert "Could not send the text command notice" in caplog.text
+
+
 class TestAnnouncements:
     """The log channel: where updates, rebases and rollbacks are reported."""
 
